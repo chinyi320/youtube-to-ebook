@@ -4,6 +4,8 @@ Takes raw video transcripts and turns them into polished, readable articles.
 """
 
 import os
+import json
+import httpx
 import anthropic
 from dotenv import load_dotenv
 
@@ -11,8 +13,28 @@ from dotenv import load_dotenv
 load_dotenv()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 
-# Create the Claude client
-client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+# Session tokens (sk-ant-si-*) require Bearer auth via httpx; regular keys use the SDK
+_USE_SESSION_AUTH = bool(ANTHROPIC_API_KEY and ANTHROPIC_API_KEY.startswith("sk-ant-si-"))
+
+if not _USE_SESSION_AUTH:
+    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+
+
+def _call_api_with_session_token(model, max_tokens, messages):
+    """Call Anthropic API using session token Bearer auth (httpx)."""
+    response = httpx.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={
+            "content-type": "application/json",
+            "anthropic-version": "2023-06-01",
+            "Authorization": f"Bearer {ANTHROPIC_API_KEY}",
+            "x-session-key": ANTHROPIC_API_KEY,
+        },
+        json={"model": model, "max_tokens": max_tokens, "messages": messages},
+        timeout=120,
+    )
+    response.raise_for_status()
+    return response.json()["content"][0]["text"]
 
 
 def write_article(video):
@@ -45,15 +67,19 @@ Remix this YouTube transcript into a magazine article. Guidelines:
 Format the article in clean markdown."""
 
     try:
-        message = client.messages.create(
-            model="claude-sonnet-4-20250514",
-            max_tokens=8000,
-            messages=[
-                {"role": "user", "content": prompt}
-            ]
-        )
-
-        return message.content[0].text
+        if _USE_SESSION_AUTH:
+            return _call_api_with_session_token(
+                model="claude-sonnet-4-6",
+                max_tokens=8000,
+                messages=[{"role": "user", "content": prompt}],
+            )
+        else:
+            message = client.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=8000,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return message.content[0].text
 
     except Exception as e:
         print(f"  ⚠ Error generating article: {e}")
